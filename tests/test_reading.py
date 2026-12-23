@@ -1,5 +1,8 @@
 """Agregador de leituras: ingestão, deduplicação, resiliência e poda (issue #9)."""
 
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +23,12 @@ def _rss(*itens: str) -> bytes:
 <rss version="2.0"><channel><title>Feed</title>{corpo}</channel></rss>""".encode()
 
 
-def _item(titulo, link, descricao="", data="Mon, 01 Sep 2026 10:00:00 +0000") -> str:
+# Ontem, e não uma data fixa: a leitura descarta o que passou da janela, e a suíte
+# começaria a falhar sozinha dois meses depois de escrita.
+ONTEM = datetime.now(timezone.utc) - timedelta(days=1)
+
+
+def _item(titulo, link, descricao="", data=format_datetime(ONTEM)) -> str:
     return (f"<item><title>{titulo}</title><link>{link}</link>"
             f"<description>{descricao}</description><pubDate>{data}</pubDate></item>")
 
@@ -66,7 +74,7 @@ def test_ingestao_guarda_titulo_link_data_e_skills(feed_simulado):
     artigo = reading.listing()[0]
     assert artigo["title"] == "Como testar FastAPI com pytest"
     assert artigo["url"] == "https://ex.com/a"
-    assert artigo["published_at"].startswith("2026-09-01")
+    assert artigo["published_at"].startswith(ONTEM.date().isoformat())
     assert set(artigo["skills"]) >= {"fastapi", "python", "pytest"}
 
 
@@ -146,7 +154,7 @@ def test_xml_quebrado_vira_diagnostico_e_nao_excecao(feed_simulado, monkeypatch)
 def test_poda_descarta_artigo_fora_da_janela(feed_simulado):
     feed_simulado["https://ex.com/feed"] = _rss(
         _item("Velho", "https://ex.com/velho", data="Mon, 01 Jan 2024 10:00:00 +0000"),
-        _item("Novo", "https://ex.com/novo", data="Mon, 01 Sep 2026 10:00:00 +0000"),
+        _item("Novo", "https://ex.com/novo"),
     )
     _ligar("https://ex.com/feed")
     db.set_setting("reading_keep_days", "60")
